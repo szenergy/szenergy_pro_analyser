@@ -53,6 +53,7 @@ export interface SidebarProps {
   onQuickAddToGroup: (groupId: string, channels: string[]) => void;
   onDeleteChannelGroup: (groupId: string) => void;
   onOpenManageMaps: () => void;
+  onOpenConvert: () => void;
   onSetThemeMode: (mode: ThemeMode) => void;
   onUpdateGraphSettings: (partial: Partial<GraphViewSettings>) => void;
   onChangeGroupingMode: (mode: GroupingMode) => void;
@@ -65,7 +66,7 @@ export interface SidebarProps {
   onBottomTabChange: (idx: number) => void;
 }
 
-type MenuKey = "file" | "edit" | "view" | null;
+type MenuKey = "file" | "edit" | "view" | "tools" | null;
 
 interface LapKey {
   sessionId: string;
@@ -281,6 +282,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onQuickAddToGroup,
   onDeleteChannelGroup,
   onOpenManageMaps,
+  onOpenConvert,
   onSetThemeMode,
   onUpdateGraphSettings,
   onChangeGroupingMode,
@@ -1126,6 +1128,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 <span>Filter Data Gaps</span>
                 {graphSettings.filterGaps && <Check size={13} />}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Tools Menu */}
+        <div style={{ position: "relative" }}>
+          <button
+            type="button"
+            style={menuBtnStyle(openMenu === "tools")}
+            onClick={() => setOpenMenu(openMenu === "tools" ? null : "tools")}
+            onMouseEnter={() => openMenu && setOpenMenu("tools")}
+          >
+            Tools
+          </button>
+          {openMenu === "tools" && (
+            <div style={dropdownStyle}>
+              <button
+                type="button"
+                style={menuItemStyle()}
+                onClick={() => {
+                  setOpenMenu(null);
+                  onOpenConvert();
+                }}
+              >
+                <span>Convert...</span>
               </button>
             </div>
           )}

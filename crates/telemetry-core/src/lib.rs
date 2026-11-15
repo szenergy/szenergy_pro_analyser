@@ -5,3 +5,4 @@ pub mod session;
 pub mod tdms_parser;
 pub mod types;
 pub mod wasm_api;
+pub mod xlsx_writer;

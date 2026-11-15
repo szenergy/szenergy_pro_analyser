@@ -435,6 +435,7 @@ dependencies = [
  "serde",
  "serde-wasm-bindgen",
  "wasm-bindgen",
+ "zip",
 ]
 
 [[package]]
