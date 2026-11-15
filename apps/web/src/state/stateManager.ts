@@ -42,17 +42,11 @@ const KV_SETTINGS = 'settings';
 
 const DEFAULT_SYSTEM_ALIASES: SystemRoleAliases = {
   lap: ['Lap Number', 'Lap_Number', 'lap_num', 'Lap', 'lap'],
-  time: ['Lap Time', 'Lap_Time', 'Lap_Time_[s]', 'Time_s', 'lap_time', 'Time', 'time'],
+  time: ['Lap Time', 'Lap_Time', 'Lap_Time_[s]'],
   dist: [
     'Lap Distance',
     'Lap_Distance',
-    'Lap_Distance_[m]',
-    'Distance_m',
-    'Distance_[m]',
-    'lap_dist',
-    'Distance',
-    'distance',
-    'Dist',
+    'Lap_Distance_[m]'
   ],
 };
 
@@ -168,6 +162,26 @@ function cloneGroupOverrides(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+function cloneColumnNames(names?: Record<string, string>): Record<string, string> | undefined {
+  if (!names || typeof names !== 'object') return undefined;
+  const out: Record<string, string> = {};
+  for (const [src, name] of Object.entries(names)) {
+    if (typeof name === 'string' && name.trim() && name.trim() !== src) {
+      out[src] = name.trim();
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** Applies user column names (headerless files) to source columns. */
+export function applyColumnNames(
+  columns: string[],
+  names?: Record<string, string>,
+): string[] {
+  if (!names) return columns;
+  return columns.map((c) => names[c] ?? c);
+}
+
 function cloneGroup(g: ChannelGroupDef): ChannelGroupDef {
   const transforms = cloneTransforms(g.transforms);
   return {
@@ -181,6 +195,7 @@ function cloneGroup(g: ChannelGroupDef): ChannelGroupDef {
 
 function cloneFileImport(cfg: FileImportConfig): FileImportConfig {
   const group_overrides = cloneGroupOverrides(cfg.group_overrides);
+  const column_names = cloneColumnNames(cfg.column_names);
   return {
     sheet_name: cfg.sheet_name ?? null,
     lap_col: cfg.lap_col,
@@ -189,6 +204,8 @@ function cloneFileImport(cfg: FileImportConfig): FileImportConfig {
     gap_time_threshold: cfg.gap_time_threshold ?? null,
     gap_dist_threshold: cfg.gap_dist_threshold ?? null,
     ...(group_overrides ? { group_overrides } : {}),
+    ...(cfg.lapless ? { lapless: true } : {}),
+    ...(column_names ? { column_names } : {}),
   };
 }
 
@@ -282,9 +299,17 @@ export class StateManager {
       if (isPlainObject(rawFileImports)) {
         const loaded: Record<string, FileImportConfig> = {};
         for (const [sig, val] of Object.entries(rawFileImports)) {
-          if (isPlainObject(val) && typeof val.lap_col === 'string' && val.lap_col.trim()) {
+          const lapless = isPlainObject(val) && val.lapless === true;
+          if (
+            isPlainObject(val) &&
+            typeof val.lap_col === 'string' &&
+            (lapless || val.lap_col.trim())
+          ) {
             const group_overrides = isPlainObject(val.group_overrides)
               ? cloneGroupOverrides(val.group_overrides as Record<string, GroupChannelOverride>)
+              : undefined;
+            const column_names = isPlainObject(val.column_names)
+              ? cloneColumnNames(val.column_names as Record<string, string>)
               : undefined;
             loaded[sig] = {
               sheet_name: typeof val.sheet_name === 'string' ? val.sheet_name : null,
@@ -296,6 +321,8 @@ export class StateManager {
               gap_dist_threshold:
                 typeof val.gap_dist_threshold === 'number' ? val.gap_dist_threshold : null,
               ...(group_overrides ? { group_overrides } : {}),
+              ...(lapless ? { lapless: true } : {}),
+              ...(column_names ? { column_names } : {}),
             };
           }
         }
@@ -306,8 +333,8 @@ export class StateManager {
         const rawGraph = isPlainObject(rawSettings.graph) ? rawSettings.graph : {};
         const themeMode: ThemeMode =
           rawSettings.themeMode === 'dark' ||
-          rawSettings.themeMode === 'light' ||
-          rawSettings.themeMode === 'auto'
+            rawSettings.themeMode === 'light' ||
+            rawSettings.themeMode === 'auto'
             ? rawSettings.themeMode
             : DEFAULT_APP_SETTINGS.themeMode;
 
@@ -395,9 +422,9 @@ export class StateManager {
       const unit = typeof item.unit === 'string' ? item.unit.trim() : '';
       const channels = Array.isArray(item.channels)
         ? mergeUniqueStrings(
-            item.channels.filter((c): c is string => typeof c === 'string'),
-            [],
-          )
+          item.channels.filter((c): c is string => typeof c === 'string'),
+          [],
+        )
         : [];
       const transforms = isPlainObject(item.transforms)
         ? cloneTransforms(item.transforms as Record<string, ChannelTransform>)
@@ -744,15 +771,12 @@ export class StateManager {
   }
 
   isFileImportValidForColumns(config: FileImportConfig, rawColumns: string[]): boolean {
-    const rawSet = new Set(rawColumns);
-    if (!config.lap_col || !rawSet.has(config.lap_col)) {
-      return false;
-    }
-    const hasTime = Boolean(config.time_col && rawSet.has(config.time_col));
-    const hasDist = Boolean(config.dist_col && rawSet.has(config.dist_col));
-    if (config.time_col && !hasTime) return false;
-    if (config.dist_col && !hasDist) return false;
-    return hasTime || hasDist;
+    const rawSet = new Set(applyColumnNames(rawColumns, config.column_names));
+    if (config.time_col && !rawSet.has(config.time_col)) return false;
+    if (config.dist_col && !rawSet.has(config.dist_col)) return false;
+    if (config.lapless) return true;
+    if (!config.lap_col || !rawSet.has(config.lap_col)) return false;
+    return Boolean(config.time_col || config.dist_col);
   }
 
   // -------------------------------------------------------------------------

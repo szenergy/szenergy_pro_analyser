@@ -167,6 +167,30 @@ function computePlotLayouts(
 
   return plots;
 }
+
+const LAPLESS_OVERLAY_OPACITY = 0.6;
+
+/**
+ * By-Lap plot assignment: lapless "Data" laps are overlaid on every selected normal lap
+ * and only get their own plot when no normal lap is selected.
+ */
+function splitByLapPlots(
+  selectedLaps: SelectedLapInfo[],
+  sessions: SessionSummary[],
+): { plotLaps: SelectedLapInfo[]; overlayKeys: Set<string> } {
+  const laplessIds = new Set(sessions.filter((s) => s.lapless).map((s) => s.id));
+  const normal = selectedLaps.filter((l) => !laplessIds.has(l.sessionId));
+  if (normal.length === 0) {
+    return { plotLaps: selectedLaps, overlayKeys: new Set() };
+  }
+  const overlayKeys = new Set(
+    selectedLaps
+      .filter((l) => laplessIds.has(l.sessionId))
+      .map((l) => `${l.sessionId}:${l.lapNumber}`),
+  );
+  return { plotLaps: normal, overlayKeys };
+}
+
 export const GraphView: React.FC<GraphViewProps> = ({
   isDark,
   sessions,
@@ -271,7 +295,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
     for (const lap of selectedLaps) {
       const key = `${lap.sessionId}:${lap.lapNumber}`;
       const session = sessionMap.get(lap.sessionId);
-      const defaultLabel = `${session ? session.name : lap.sessionId} Lap ${lap.lapNumber}`;
+      const defaultLabel = `${session ? session.name : lap.sessionId} ${session?.lapless ? 'Data' : `Lap ${lap.lapNumber}`}`;
       map[key] = customLapLabels[key] || defaultLabel;
     }
     return map;
@@ -326,7 +350,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
     const isNorm = isByLap && props.settings.normalizeY;
 
     const items: PlotSeriesItem[] = isByLap
-      ? props.selectedLaps.map((lap) => {
+      ? splitByLapPlots(props.selectedLaps, props.sessions).plotLaps.map((lap) => {
           const lapKey = `${lap.sessionId}:${lap.lapNumber}`;
           return {
             plotKey: lapKey,
@@ -366,7 +390,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
           const glCurves: CurveRenderInput[] = chCurves.map((c) => ({
             x: c.x,
             y: c.y,
-            color: hexToRgba(c.color, 1.0),
+            color: hexToRgba(c.color, c.opacity ?? 1.0),
             lineWidth: 1.8,
           }));
 
@@ -446,19 +470,29 @@ export const GraphView: React.FC<GraphViewProps> = ({
     const isNorm = isByLap && props.settings.normalizeY;
     const grouped = new Map<string, PlotCurveData[]>();
     const lapExtents: Record<string, [number, number]> = {};
+    const { plotLaps, overlayKeys } = isByLap
+      ? splitByLapPlots(props.selectedLaps, props.sessions)
+      : { plotLaps: [], overlayKeys: new Set<string>() };
+    const plotLapKeys = plotLaps.map((l) => `${l.sessionId}:${l.lapNumber}`);
+
+    const pushTo = (key: string, curve: PlotCurveData) => {
+      let list = grouped.get(key);
+      if (!list) {
+        list = [];
+        grouped.set(key, list);
+      }
+      list.push(curve);
+    };
 
     for (const curve of data.curves) {
       if (!isByLap) {
-        let list = grouped.get(curve.channelSlug);
-        if (!list) {
-          list = [];
-          grouped.set(curve.channelSlug, list);
-        }
-        list.push(curve);
+        pushTo(curve.channelSlug, curve);
         continue;
       }
 
       const lapKey = `${curve.sessionId}:${curve.lapNumber}`;
+      const isOverlay = overlayKeys.has(lapKey);
+      const targets = isOverlay ? plotLapKeys : [lapKey];
       const chColor = props.channelColors[curve.channelSlug] ?? LAP_COLORS[0];
       let yArr = curve.y;
 
@@ -490,23 +524,24 @@ export const GraphView: React.FC<GraphViewProps> = ({
           }
         }
         if (Number.isFinite(minV) && Number.isFinite(maxV)) {
-          const prev = lapExtents[lapKey];
-          lapExtents[lapKey] = prev
-            ? [Math.min(prev[0], minV), Math.max(prev[1], maxV)]
-            : [minV, maxV];
+          for (const key of targets) {
+            const prev = lapExtents[key];
+            lapExtents[key] = prev
+              ? [Math.min(prev[0], minV), Math.max(prev[1], maxV)]
+              : [minV, maxV];
+          }
         }
       }
 
-      let list = grouped.get(lapKey);
-      if (!list) {
-        list = [];
-        grouped.set(lapKey, list);
-      }
-      list.push({
+      const styled: PlotCurveData = {
         ...curve,
         color: chColor,
         y: yArr,
-      });
+        ...(isOverlay ? { opacity: LAPLESS_OVERLAY_OPACITY } : {}),
+      };
+      for (const key of targets) {
+        pushTo(key, styled);
+      }
     }
 
     curvesByPlotRef.current = grouped;
@@ -622,45 +657,52 @@ export const GraphView: React.FC<GraphViewProps> = ({
         const isNorm = isByLap && props.settings.normalizeY;
         const yExtents = plotDataRef.current?.yExtents;
 
+        const { plotLaps, overlayKeys } = isByLap
+          ? splitByLapPlots(props.selectedLaps, props.sessions)
+          : { plotLaps: [], overlayKeys: new Set<string>() };
+        const plotLapKeys = plotLaps.map((l) => `${l.sessionId}:${l.lapNumber}`);
+        const pushSample = (key: string, dot: OverlaySampleDot) => {
+          let list = nextSamples.get(key);
+          if (!list) {
+            list = [];
+            nextSamples.set(key, list);
+          }
+          list.push(dot);
+        };
+
         for (const slug of props.selectedChannels) {
           const items = res.samplesByChannel[slug];
           if (!items) continue;
           for (const item of items) {
             if (!isByLap) {
-              let list = nextSamples.get(slug);
-              if (!list) {
-                list = [];
-                nextSamples.set(slug, list);
-              }
-              list.push({
+              pushSample(slug, {
                 seriesKey: item.lapKey,
                 color: item.color,
                 actualX: item.actualX,
                 actualY: item.actualY,
                 plotY: item.actualY,
               });
-            } else {
-              let plotY = item.actualY;
-              if (isNorm) {
-                const ext = yExtents?.[slug];
-                const span = ext ? ext[1] - ext[0] : 0;
-                plotY =
-                  ext && span > 0 && Number.isFinite(span)
-                    ? ((item.actualY - ext[0]) / span) * 100
-                    : 50;
-              }
-              let list = nextSamples.get(item.lapKey);
-              if (!list) {
-                list = [];
-                nextSamples.set(item.lapKey, list);
-              }
-              list.push({
-                seriesKey: slug,
-                color: props.channelColors[slug] ?? LAP_COLORS[0],
-                actualX: item.actualX,
-                actualY: item.actualY,
-                plotY,
-              });
+              continue;
+            }
+            let plotY = item.actualY;
+            if (isNorm) {
+              const ext = yExtents?.[slug];
+              const span = ext ? ext[1] - ext[0] : 0;
+              plotY =
+                ext && span > 0 && Number.isFinite(span)
+                  ? ((item.actualY - ext[0]) / span) * 100
+                  : 50;
+            }
+            const isOverlay = overlayKeys.has(item.lapKey);
+            const dot: OverlaySampleDot = {
+              seriesKey: isOverlay ? `${slug}@${item.lapKey}` : slug,
+              color: props.channelColors[slug] ?? LAP_COLORS[0],
+              actualX: item.actualX,
+              actualY: item.actualY,
+              plotY,
+            };
+            for (const key of isOverlay ? plotLapKeys : [item.lapKey]) {
+              pushSample(key, dot);
             }
           }
         }

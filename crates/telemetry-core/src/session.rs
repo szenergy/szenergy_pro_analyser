@@ -107,13 +107,43 @@ impl SessionStore {
         is_tabular: bool,
         source_bytes: Option<Vec<u8>>,
     ) -> Result<SessionSummary, String> {
-        let lap_col = cfg.lap_col.trim().to_string();
-        if lap_col.is_empty() {
-            return Err("Lap Number column is required.".to_string());
+        // User-chosen names (headerless files) replace source names for every downstream use;
+        // the raw table keeps source names so edits/reparses can rename again.
+        let column_names: HashMap<String, String> = cfg
+            .column_names
+            .iter()
+            .filter(|(src, name)| raw.column_index(src).is_some() && !name.trim().is_empty())
+            .map(|(src, name)| (src.clone(), name.trim().to_string()))
+            .collect();
+        let columns: Vec<String> = raw
+            .columns
+            .iter()
+            .map(|c| column_names.get(c).unwrap_or(c).clone())
+            .collect();
+        for (i, name) in columns.iter().enumerate() {
+            if columns[..i].contains(name) {
+                return Err(format!("Column name '{name}' is used more than once."));
+            }
         }
-        let lap_idx = raw
-            .column_index(&lap_col)
-            .ok_or_else(|| format!("Lap Number column '{}' was not found.", lap_col))?;
+        let col_index = |name: &str| columns.iter().position(|c| c == name);
+
+        let lapless = cfg.lapless;
+        let lap_col = if lapless {
+            String::new()
+        } else {
+            cfg.lap_col.trim().to_string()
+        };
+        let lap_idx = if lapless {
+            None
+        } else {
+            if lap_col.is_empty() {
+                return Err("Lap Number column is required.".to_string());
+            }
+            Some(
+                col_index(&lap_col)
+                    .ok_or_else(|| format!("Lap Number column '{}' was not found.", lap_col))?,
+            )
+        };
 
         let time_col = cfg
             .time_col
@@ -128,48 +158,61 @@ impl SessionStore {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
 
-        if time_col.is_none() && dist_col.is_none() {
+        if !lapless && time_col.is_none() && dist_col.is_none() {
             return Err("Select at least Lap Time or Lap Distance.".to_string());
         }
 
         let time_idx = match &time_col {
             Some(col) => Some(
-                raw.column_index(col)
+                col_index(col)
                     .ok_or_else(|| format!("Lap Time column '{}' was not found.", col))?,
             ),
             None => None,
         };
         let dist_idx = match &dist_col {
             Some(col) => Some(
-                raw.column_index(col)
+                col_index(col)
                     .ok_or_else(|| format!("Lap Distance column '{}' was not found.", col))?,
             ),
             None => None,
         };
 
-        let lap_vec = &raw.data[lap_idx];
         let mut lap_groups: BTreeMap<i32, Vec<usize>> = BTreeMap::new();
-        for (idx, &val) in lap_vec.iter().enumerate() {
-            if val.is_finite() {
-                let lap_num = val as i32;
-                lap_groups.entry(lap_num).or_default().push(idx);
+        let ref_finite_count = match lap_idx {
+            Some(li) => {
+                let lap_vec = &raw.data[li];
+                for (idx, &val) in lap_vec.iter().enumerate() {
+                    if val.is_finite() {
+                        lap_groups.entry(val as i32).or_default().push(idx);
+                    }
+                }
+                if lap_groups.is_empty() {
+                    return Err(format!(
+                        "Column '{}' contains no valid numeric lap numbers.",
+                        lap_col
+                    ));
+                }
+                lap_vec.iter().filter(|v| v.is_finite()).count()
             }
-        }
-        if lap_groups.is_empty() {
-            return Err(format!(
-                "Column '{}' contains no valid numeric lap numbers.",
-                lap_col
-            ));
-        }
-
-        let ref_finite_count = lap_vec.iter().filter(|v| v.is_finite()).count();
+            None => {
+                if raw.row_count == 0 {
+                    return Err("File contains no data rows.".to_string());
+                }
+                lap_groups.insert(LAPLESS_LAP_NUMBER, (0..raw.row_count).collect());
+                raw.data
+                    .iter()
+                    .map(|c| c.iter().filter(|v| v.is_finite()).count())
+                    .max()
+                    .unwrap_or(0)
+            }
+        };
 
         let mut kept_indices: Vec<usize> = Vec::new();
         let mut channels: Vec<String> = Vec::new();
         let mut skipped_channels: Vec<String> = Vec::new();
 
-        for (col_idx, col_name) in raw.columns.iter().enumerate() {
-            if col_idx == lap_idx {
+        for (col_idx, col_name) in columns.iter().enumerate() {
+            if Some(col_idx) == lap_idx {
                 continue;
             }
             let col_vec = &raw.data[col_idx];
@@ -193,7 +236,7 @@ impl SessionStore {
         for (lap_num, indices) in lap_groups {
             let mut lap_data: HashMap<String, Vec<f64>> = HashMap::with_capacity(kept_indices.len());
             for &col_idx in &kept_indices {
-                let col_name = &raw.columns[col_idx];
+                let col_name = &columns[col_idx];
                 let col_vec = &raw.data[col_idx];
                 let mut slice = Vec::with_capacity(indices.len());
                 for &row_idx in &indices {
@@ -241,7 +284,8 @@ impl SessionStore {
             sheet_name: cfg.sheet_name.clone(),
             channels,
             skipped_channels,
-            available_columns: raw.columns.clone(),
+            available_columns: columns,
+            source_columns: raw.columns.clone(),
             lap_col,
             time_col: time_col.clone(),
             dist_col: dist_col.clone(),
@@ -251,6 +295,8 @@ impl SessionStore {
             gap_time_threshold: cfg.gap_time_threshold,
             gap_dist_threshold: cfg.gap_dist_threshold,
             group_overrides: cfg.group_overrides,
+            lapless,
+            column_names,
         };
 
         let stored = StoredSession {
@@ -274,8 +320,7 @@ impl SessionStore {
         if key_or_group.is_empty() {
             return None;
         }
-        let session = self.sessions.get(session_id)?;
-        let lap = session.laps.iter().find(|l| l.lap_number == lap_num)?;
+        let (session, lap) = self.find_lap(session_id, lap_num)?;
 
         if key_or_group == "lap_time" {
             return lap.sys_time.clone();
@@ -311,6 +356,91 @@ impl SessionStore {
             return lap.data.get(key).cloned();
         }
         None
+    }
+
+    fn find_lap(&self, session_id: &str, lap_num: i32) -> Option<(&StoredSession, &StoredLap)> {
+        let session = self.sessions.get(session_id)?;
+        let lap = if session.summary.lapless {
+            session.laps.first()
+        } else {
+            session.laps.iter().find(|l| l.lap_number == lap_num)
+        }?;
+        Some((session, lap))
+    }
+
+    /// Lapless sessions without a mapped Time or Distance column have no real X values;
+    /// they are stretched evenly across the X extent of the other displayed curves.
+    pub fn needs_x_stretch(&self, session_id: &str) -> bool {
+        self.sessions.get(session_id).is_some_and(|s| {
+            s.summary.lapless && !s.summary.has_time && !s.summary.has_dist
+        })
+    }
+
+    /// Min/max finite X across all laps that have real X values on `x_axis_slug`.
+    pub fn stretch_extent<'a>(
+        &self,
+        laps: impl Iterator<Item = (&'a str, i32)>,
+        x_axis_slug: &str,
+        groups: &HashMap<String, ChannelGroupDef>,
+    ) -> Option<(f64, f64)> {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        let mut scan = |values: &[f64]| {
+            for &v in values {
+                if v.is_finite() {
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                }
+            }
+        };
+        for (sid, lap_num) in laps {
+            if self.needs_x_stretch(sid) {
+                continue;
+            }
+            let Some((_, lap)) = self.find_lap(sid, lap_num) else {
+                continue;
+            };
+            match x_axis_slug {
+                "lap_time" => scan(lap.sys_time.as_deref().unwrap_or(&[])),
+                "lap_dist" => scan(lap.sys_dist.as_deref().unwrap_or(&[])),
+                other => {
+                    if let Some(v) = self.get_lap_channel(sid, lap_num, other, groups) {
+                        scan(&v);
+                    }
+                }
+            }
+        }
+        (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+    }
+
+    /// X values for a lap: real axis channel, or evenly stretched samples for lapless
+    /// sessions without Time/Distance (`0..n-1` when no extent is available).
+    pub fn lap_x_values(
+        &self,
+        session_id: &str,
+        lap_num: i32,
+        x_axis_slug: &str,
+        groups: &HashMap<String, ChannelGroupDef>,
+        stretch: Option<(f64, f64)>,
+    ) -> Option<Vec<f64>> {
+        if self.needs_x_stretch(session_id) {
+            let (_, lap) = self.find_lap(session_id, lap_num)?;
+            return Some(stretched_x(lap.sample_count, stretch));
+        }
+        self.get_lap_channel(session_id, lap_num, x_axis_slug, groups)
+    }
+}
+
+pub const LAPLESS_LAP_NUMBER: i32 = 0;
+
+fn stretched_x(n: usize, extent: Option<(f64, f64)>) -> Vec<f64> {
+    match extent {
+        Some((lo, hi)) if n > 1 => {
+            let step = (hi - lo) / (n - 1) as f64;
+            (0..n).map(|i| lo + step * i as f64).collect()
+        }
+        Some((lo, _)) => vec![lo; n],
+        None => (0..n).map(|i| i as f64).collect(),
     }
 }
 
@@ -682,6 +812,7 @@ mod tests {
             columns: cols.iter().map(|(c, _)| c.to_string()).collect(),
             data: cols.iter().map(|(_, s)| s.to_vec()).collect(),
             row_count,
+            headerless: false,
         }
     }
 
@@ -710,6 +841,8 @@ mod tests {
             gap_time_threshold: None,
             gap_dist_threshold: None,
             group_overrides: HashMap::new(),
+            lapless: false,
+            column_names: HashMap::new(),
         };
 
         let mut store = SessionStore::new();
@@ -758,6 +891,8 @@ mod tests {
             gap_time_threshold: None,
             gap_dist_threshold: None,
             group_overrides: HashMap::new(),
+            lapless: false,
+            column_names: HashMap::new(),
         };
         let mut store = SessionStore::new();
         let summary = store.parse_from_raw(raw, cfg, false, None).unwrap();
@@ -825,9 +960,161 @@ mod tests {
             gap_time_threshold: None,
             gap_dist_threshold: None,
             group_overrides: HashMap::new(),
+            lapless: false,
+            column_names: HashMap::new(),
         };
         let mut store = SessionStore::new();
         assert!(store.parse_from_raw(raw, cfg, true, None).is_err());
+    }
+
+    #[test]
+    fn test_lapless_single_data_lap_and_x_stretch() {
+        let mut store = SessionStore::new();
+
+        // Normal lapped session providing X extent [10, 40] on lap_time
+        let raw_ref = make_raw(&[
+            ("Lap", &[1.0, 1.0, 2.0, 2.0]),
+            ("Time", &[10.0, 20.0, 30.0, 40.0]),
+            ("Speed", &[1.0, 2.0, 3.0, 4.0]),
+        ]);
+        let cfg_ref = ParseSessionConfig {
+            session_id: "ref".to_string(),
+            file_name: "ref.csv".to_string(),
+            sheet_name: None,
+            lap_col: "Lap".to_string(),
+            time_col: Some("Time".to_string()),
+            dist_col: None,
+            gap_time_threshold: None,
+            gap_dist_threshold: None,
+            group_overrides: HashMap::new(),
+            lapless: false,
+            column_names: HashMap::new(),
+        };
+        store.parse_from_raw(raw_ref, cfg_ref, true, None).unwrap();
+
+        // Lapless file without time/dist; "Lap" column is ignored and kept as a channel
+        let raw = make_raw(&[
+            ("Lap", &[7.0, 8.0, 9.0]),
+            ("Temp", &[50.0, 60.0, 70.0]),
+        ]);
+        let cfg = ParseSessionConfig {
+            session_id: "data".to_string(),
+            file_name: "data.csv".to_string(),
+            sheet_name: None,
+            lap_col: "Lap".to_string(),
+            time_col: None,
+            dist_col: None,
+            gap_time_threshold: None,
+            gap_dist_threshold: None,
+            group_overrides: HashMap::new(),
+            lapless: true,
+            column_names: HashMap::new(),
+        };
+        let summary = store.parse_from_raw(raw, cfg, true, None).unwrap();
+        assert!(summary.lapless);
+        assert_eq!(summary.lap_col, "");
+        assert_eq!(summary.laps.len(), 1);
+        assert_eq!(summary.laps[0].lap_number, LAPLESS_LAP_NUMBER);
+        assert_eq!(summary.laps[0].sample_count, 3);
+        assert!(summary.channels.contains(&"Lap".to_string()));
+        assert!(store.needs_x_stretch("data"));
+
+        let groups = HashMap::new();
+        let laps = [("ref", 1), ("ref", 2), ("data", LAPLESS_LAP_NUMBER)];
+        let extent = store.stretch_extent(laps.iter().copied(), "lap_time", &groups);
+        assert_eq!(extent, Some((10.0, 40.0)));
+
+        let x = store
+            .lap_x_values("data", LAPLESS_LAP_NUMBER, "lap_time", &groups, extent)
+            .unwrap();
+        assert_abs_diff_eq!(x.as_slice(), [10.0, 25.0, 40.0].as_slice());
+        // Without other displayed laps it falls back to sample index
+        let x_idx = store
+            .lap_x_values("data", LAPLESS_LAP_NUMBER, "lap_time", &groups, None)
+            .unwrap();
+        assert_abs_diff_eq!(x_idx.as_slice(), [0.0, 1.0, 2.0].as_slice());
+        // Any lap number resolves to the single data lap
+        let temp = store.get_lap_channel("data", 5, "Temp", &groups).unwrap();
+        assert_abs_diff_eq!(temp.as_slice(), [50.0, 60.0, 70.0].as_slice());
+    }
+
+    #[test]
+    fn test_lapless_with_time_is_not_stretched_and_hidden_on_dist_axis() {
+        let raw = make_raw(&[("T", &[0.0, 1.0, 2.0]), ("V", &[1.0, 2.0, 3.0])]);
+        let cfg = ParseSessionConfig {
+            session_id: "d".to_string(),
+            file_name: "d.csv".to_string(),
+            sheet_name: None,
+            lap_col: String::new(),
+            time_col: Some("T".to_string()),
+            dist_col: None,
+            gap_time_threshold: None,
+            gap_dist_threshold: None,
+            group_overrides: HashMap::new(),
+            lapless: true,
+            column_names: HashMap::new(),
+        };
+        let mut store = SessionStore::new();
+        let summary = store.parse_from_raw(raw, cfg, true, None).unwrap();
+        assert!(summary.has_time);
+        assert!(!store.needs_x_stretch("d"));
+        let groups = HashMap::new();
+        let x = store.lap_x_values("d", 0, "lap_time", &groups, Some((5.0, 9.0))).unwrap();
+        assert_abs_diff_eq!(x.as_slice(), [0.0, 1.0, 2.0].as_slice());
+        assert!(store.lap_x_values("d", 0, "lap_dist", &groups, Some((5.0, 9.0))).is_none());
+    }
+
+    #[test]
+    fn test_column_names_rename_before_role_mapping() {
+        let raw = make_raw(&[
+            ("Column 1", &[1.0, 1.0, 2.0]),
+            ("Column 2", &[0.0, 1.0, 0.0]),
+            ("Column 3", &[5.0, 6.0, 7.0]),
+        ]);
+        let mut names = HashMap::new();
+        names.insert("Column 1".to_string(), "Lap".to_string());
+        names.insert("Column 2".to_string(), " Time ".to_string());
+        names.insert("Column 3".to_string(), "Speed".to_string());
+        let cfg = ParseSessionConfig {
+            session_id: "h".to_string(),
+            file_name: "h.csv".to_string(),
+            sheet_name: None,
+            lap_col: "Lap".to_string(),
+            time_col: Some("Time".to_string()),
+            dist_col: None,
+            gap_time_threshold: None,
+            gap_dist_threshold: None,
+            group_overrides: HashMap::new(),
+            lapless: false,
+            column_names: names,
+        };
+        let mut store = SessionStore::new();
+        let summary = store.parse_from_raw(raw, cfg, true, None).unwrap();
+        assert_eq!(summary.available_columns, vec!["Lap", "Time", "Speed"]);
+        assert_eq!(summary.source_columns, vec!["Column 1", "Column 2", "Column 3"]);
+        assert_eq!(summary.laps.len(), 2);
+        let speed = store.get_lap_channel("h", 1, "Speed", &HashMap::new()).unwrap();
+        assert_abs_diff_eq!(speed.as_slice(), [5.0, 6.0].as_slice());
+        // Raw table keeps source names so the session can be renamed again
+        assert_eq!(store.sessions["h"].raw_table.columns[0], "Column 1");
+
+        let dup_raw = make_raw(&[("Column 1", &[1.0, 1.0]), ("Column 2", &[0.0, 1.0])]);
+        let mut dup = HashMap::new();
+        dup.insert("Column 1".to_string(), "Column 2".to_string());
+        let dup_cfg = ParseSessionConfig {
+            session_id: "d".to_string(),
+            file_name: "d.csv".to_string(),
+            sheet_name: None,
+            lap_col: String::new(),
+            time_col: None,
+            dist_col: None,
+            gap_time_threshold: None,
+            gap_dist_threshold: None,
+            group_overrides: HashMap::new(),
+            lapless: true,
+            column_names: dup,
+        };
+        assert!(store.parse_from_raw(dup_raw, dup_cfg, true, None).is_err());
     }
 
     #[test]

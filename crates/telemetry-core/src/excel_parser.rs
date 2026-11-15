@@ -1,4 +1,4 @@
-use crate::types::{FilePreview, RawTable};
+use crate::types::{generated_column_names, FilePreview, RawTable};
 use calamine::{open_workbook_auto_from_rs, Data, Reader};
 use std::io::Cursor;
 
@@ -54,6 +54,30 @@ fn extract_headers(header_row: &[Data]) -> Vec<String> {
         .collect()
 }
 
+/// A first row whose non-empty cells are all numeric is data, not a header.
+fn is_numeric_row(row: &[Data]) -> bool {
+    let mut any = false;
+    for cell in row {
+        match cell {
+            Data::Empty => continue,
+            Data::String(s) if s.trim().is_empty() => continue,
+            Data::Float(_) | Data::Int(_) => {}
+            Data::String(s) if s.trim().parse::<f64>().is_ok_and(f64::is_finite) => {}
+            _ => return false,
+        }
+        any = true;
+    }
+    any
+}
+
+fn header_columns(header_row: &[Data]) -> (Vec<String>, bool) {
+    if is_numeric_row(header_row) {
+        (generated_column_names(header_row.len()), true)
+    } else {
+        (extract_headers(header_row), false)
+    }
+}
+
 pub fn preview_excel(
     bytes: &[u8],
     sheet_name: Option<&str>,
@@ -88,13 +112,14 @@ pub fn preview_excel(
         .next()
         .ok_or_else(|| format!("Worksheet '{selected}' is empty"))?;
 
-    let columns = extract_headers(header_row);
+    let (columns, headerless) = header_columns(header_row);
     let num_cols = columns.len();
     let mut rows = Vec::new();
     let mut finite_counts = vec![0usize; num_cols];
     let mut total_rows = 0usize;
 
-    for row in rows_iter {
+    let first_data = headerless.then_some(header_row);
+    for row in first_data.into_iter().chain(rows_iter) {
         total_rows += 1;
         if rows.len() < max_rows {
             let mut formatted = Vec::with_capacity(num_cols);
@@ -120,6 +145,7 @@ pub fn preview_excel(
         selected_sheet: Some(selected),
         finite_counts,
         total_rows,
+        headerless,
     })
 }
 
@@ -153,12 +179,13 @@ pub fn parse_excel(bytes: &[u8], sheet_name: Option<&str>) -> Result<RawTable, S
         .next()
         .ok_or_else(|| format!("Worksheet '{selected}' is empty"))?;
 
-    let columns = extract_headers(header_row);
+    let (columns, headerless) = header_columns(header_row);
     let num_cols = columns.len();
     let mut data: Vec<Vec<f64>> = vec![Vec::new(); num_cols];
     let mut row_count = 0usize;
 
-    for row in rows_iter {
+    let first_data = headerless.then_some(header_row);
+    for row in first_data.into_iter().chain(rows_iter) {
         row_count += 1;
         for col_idx in 0..num_cols {
             let val = row.get(col_idx).map(cell_to_f64).unwrap_or(f64::NAN);
@@ -170,6 +197,7 @@ pub fn parse_excel(bytes: &[u8], sheet_name: Option<&str>) -> Result<RawTable, S
         columns,
         data,
         row_count,
+        headerless,
     })
 }
 

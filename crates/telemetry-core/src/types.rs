@@ -13,6 +13,9 @@ pub struct FilePreview {
     pub finite_counts: Vec<usize>,
     #[serde(rename = "totalRows")]
     pub total_rows: usize,
+    /// First row contained data, not names; columns are generated `Column N` placeholders.
+    #[serde(default)]
+    pub headerless: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -22,6 +25,12 @@ pub struct RawTable {
     /// Missing/non-numeric entries are `f64::NAN`.
     pub data: Vec<Vec<f64>>,
     pub row_count: usize,
+    pub headerless: bool,
+}
+
+/// Placeholder names for files without a header row.
+pub fn generated_column_names(n: usize) -> Vec<String> {
+    (1..=n).map(|i| format!("Column {i}")).collect()
 }
 
 impl RawTable {
@@ -76,12 +85,23 @@ pub struct ChannelGroupDef {
     pub transforms: HashMap<String, ChannelTransform>,
 }
 
+/// JS callers pass optional fields as `undefined`/`null`; serde_wasm_bindgen only applies
+/// `#[serde(default)]` to absent keys, so present-but-nullish values need this.
+fn nullish_as_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParseSessionConfig {
     pub session_id: String,
     pub file_name: String,
     #[serde(default)]
     pub sheet_name: Option<String>,
+    #[serde(default)]
     pub lap_col: String,
     #[serde(default)]
     pub time_col: Option<String>,
@@ -91,8 +111,13 @@ pub struct ParseSessionConfig {
     pub gap_time_threshold: Option<f64>,
     #[serde(default)]
     pub gap_dist_threshold: Option<f64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullish_as_default")]
     pub group_overrides: HashMap<String, GroupChannelOverride>,
+    #[serde(default, deserialize_with = "nullish_as_default")]
+    pub lapless: bool,
+    /// Source column -> user-chosen name (headerless files); applied before role mapping.
+    #[serde(default, deserialize_with = "nullish_as_default")]
+    pub column_names: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,6 +136,9 @@ pub struct SessionSummary {
     pub channels: Vec<String>,
     pub skipped_channels: Vec<String>,
     pub available_columns: Vec<String>,
+    /// Columns as found in the file before `column_names` renaming (file signature input).
+    #[serde(default)]
+    pub source_columns: Vec<String>,
     pub lap_col: String,
     pub time_col: Option<String>,
     pub dist_col: Option<String>,
@@ -121,6 +149,10 @@ pub struct SessionSummary {
     pub gap_dist_threshold: Option<f64>,
     #[serde(default)]
     pub group_overrides: HashMap<String, GroupChannelOverride>,
+    #[serde(default)]
+    pub lapless: bool,
+    #[serde(default)]
+    pub column_names: HashMap<String, String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MapData {

@@ -1,4 +1,4 @@
-use crate::types::{FilePreview, RawTable};
+use crate::types::{generated_column_names, FilePreview, RawTable};
 use csv::ReaderBuilder;
 use encoding_rs::WINDOWS_1252;
 
@@ -75,6 +75,18 @@ fn extract_headers(record: &csv::StringRecord) -> Vec<String> {
         .collect()
 }
 
+/// A first row whose non-empty fields are all finite numbers is data, not a header.
+fn is_numeric_row(record: &csv::StringRecord) -> bool {
+    let mut any = false;
+    for field in record.iter().map(str::trim).filter(|f| !f.is_empty()) {
+        if !field.parse::<f64>().is_ok_and(f64::is_finite) {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
 pub fn preview_csv(bytes: &[u8], max_rows: usize) -> Result<FilePreview, String> {
     let text = decode_bytes(bytes);
     let delim = sniff_delimiter(&text);
@@ -91,13 +103,19 @@ pub fn preview_csv(bytes: &[u8], max_rows: usize) -> Result<FilePreview, String>
         .ok_or_else(|| "Empty CSV file".to_string())?
         .map_err(|e| format!("Failed to parse CSV header: {e}"))?;
 
-    let columns = extract_headers(&header_rec);
+    let headerless = is_numeric_row(&header_rec);
+    let columns = if headerless {
+        generated_column_names(header_rec.len())
+    } else {
+        extract_headers(&header_rec)
+    };
     let num_cols = columns.len();
     let mut rows = Vec::new();
     let mut finite_counts = vec![0usize; num_cols];
     let mut total_rows = 0usize;
 
-    for rec_res in records {
+    let first_data = headerless.then_some(Ok(header_rec));
+    for rec_res in first_data.into_iter().chain(records) {
         let rec = rec_res.map_err(|e| format!("Failed to parse CSV row: {e}"))?;
         total_rows += 1;
         if rows.len() < max_rows {
@@ -123,6 +141,7 @@ pub fn preview_csv(bytes: &[u8], max_rows: usize) -> Result<FilePreview, String>
         selected_sheet: None,
         finite_counts,
         total_rows,
+        headerless,
     })
 }
 
@@ -142,12 +161,18 @@ pub fn parse_csv(bytes: &[u8]) -> Result<RawTable, String> {
         .ok_or_else(|| "Empty CSV file".to_string())?
         .map_err(|e| format!("Failed to parse CSV header: {e}"))?;
 
-    let columns = extract_headers(&header_rec);
+    let headerless = is_numeric_row(&header_rec);
+    let columns = if headerless {
+        generated_column_names(header_rec.len())
+    } else {
+        extract_headers(&header_rec)
+    };
     let num_cols = columns.len();
     let mut data: Vec<Vec<f64>> = vec![Vec::new(); num_cols];
     let mut row_count = 0usize;
 
-    for rec_res in records {
+    let first_data = headerless.then_some(Ok(header_rec));
+    for rec_res in first_data.into_iter().chain(records) {
         let rec = rec_res.map_err(|e| format!("Failed to parse CSV row: {e}"))?;
         row_count += 1;
         for col_idx in 0..num_cols {
@@ -163,6 +188,7 @@ pub fn parse_csv(bytes: &[u8]) -> Result<RawTable, String> {
         columns,
         data,
         row_count,
+        headerless,
     })
 }
 
@@ -186,6 +212,25 @@ mod tests {
         assert!(table.column("Unnamed: 2").unwrap()[0].is_nan());
         assert_eq!(table.column("rpm").unwrap()[0], 1000.0);
         assert!(table.column("rpm").unwrap()[1].is_nan());
+    }
+
+    #[test]
+    fn test_headerless_csv_uses_first_row_as_data() {
+        let input = b"1,0.0,50\n1,0.1,52.5\n2,0.2,abc\n";
+        let preview = preview_csv(input, 5).unwrap();
+        assert!(preview.headerless);
+        assert_eq!(preview.columns, vec!["Column 1", "Column 2", "Column 3"]);
+        assert_eq!(preview.total_rows, 3);
+        assert_eq!(preview.finite_counts, vec![3, 3, 2]);
+
+        let table = parse_csv(input).unwrap();
+        assert!(table.headerless);
+        assert_eq!(table.row_count, 3);
+        assert_eq!(table.column("Column 2").unwrap(), &[0.0, 0.1, 0.2]);
+
+        // A header with one numeric-looking name is still a header
+        let with_header = preview_csv(b"lap,2024\n1,3\n", 5).unwrap();
+        assert!(!with_header.headerless);
     }
 
     #[test]

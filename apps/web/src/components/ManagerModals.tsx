@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  generateSlug,
   generateUniqueSlug,
   stateManager,
 } from '@/state/stateManager';
@@ -516,9 +517,14 @@ export const ChannelGroupManagerModal: React.FC<ChannelGroupManagerModalProps> =
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-strong)' }}>
-                    Member Channels ({editMembers.length} selected — drag to set priority, top = highest)
-                  </span>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-strong)' }}>
+                      Member Channels ({editMembers.length} selected)
+                    </span>
+                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                      Drag to set priority, top = highest
+                    </span>
+                  </div>
                   <div
                     style={{
                       display: 'flex',
@@ -874,7 +880,7 @@ export const RememberedImportsModal: React.FC<RememberedImportsModalProps> = ({
                     </div>
                     <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
                       {cfg.sheet_name ? `Sheet: ${cfg.sheet_name} · ` : ''}
-                      Lap: {cfg.lap_col}
+                      {cfg.lapless ? 'Lapless data' : `Lap: ${cfg.lap_col}`}
                     </div>
                   </div>
                 );
@@ -898,7 +904,7 @@ export const RememberedImportsModal: React.FC<RememberedImportsModalProps> = ({
                   </div>
                 )}
                 <div>
-                  Lap Number: <code>{selected.lap_col}</code>
+                  Lap Number: <code>{selected.lapless ? 'Lapless data' : selected.lap_col}</code>
                 </div>
                 <div>
                   Lap Time: <code>{selected.time_col ?? '—'}</code>
@@ -989,6 +995,7 @@ export const TrackMapManagerModal: React.FC<TrackMapManagerModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [pendingImport, setPendingImport] = useState<PendingMapImport | null>(null);
   const [isBusy, setIsBusy] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
 
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -1072,6 +1079,7 @@ export const TrackMapManagerModal: React.FC<TrackMapManagerModalProps> = ({
       setIsBusy(true);
       const { mapToken, columns } = await telemetryClient.parseTrackMapColumns(file);
       const baseName = file.name.replace(/\.[^.]+$/, '');
+      setImportError(null);
       setPendingImport({
         mapToken,
         fileName: file.name,
@@ -1096,11 +1104,18 @@ export const TrackMapManagerModal: React.FC<TrackMapManagerModalProps> = ({
     }
   };
 
+  /** Imports and persists the map in one step; the manager's Save only commits list edits. */
   const handleConfirmImport = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pendingImport) return;
+    const name = pendingImport.name.trim();
+    const slug = generateSlug(name) || 'track_map';
+    if (draftMaps.some((m) => m.slug === slug) || stateManager.getMap(slug)) {
+      setImportError(`A track map named "${name}" already exists. Choose a different name.`);
+      return;
+    }
     try {
-      setErrorMsg(null);
+      setImportError(null);
       setIsBusy(true);
       const data = await telemetryClient.loadTrackMapData(
         pendingImport.mapToken,
@@ -1109,21 +1124,19 @@ export const TrackMapManagerModal: React.FC<TrackMapManagerModalProps> = ({
         pendingImport.yCol,
         pendingImport.distCol || null,
       );
-      const slug = generateUniqueSlug(pendingImport.name, draftMaps.map((m) => m.slug));
-      const newMap: TrackMapDef = {
-        name: pendingImport.name.trim() || slug,
-        slug,
-        rotation: 0,
-        color: pendingImport.color,
+      const saved = await stateManager.saveMap({
+        name,
         x: data.x,
         y: data.y,
         distance: data.distance,
-      };
-      setDraftMaps((prev) => [...prev, newMap].sort((a, b) => a.name.localeCompare(b.name)));
+        color: pendingImport.color,
+      });
+      setDraftMaps((prev) => [...prev, saved].sort((a, b) => a.name.localeCompare(b.name)));
+      setSelectedSlug(saved.slug);
       setPendingImport(null);
-      setSelectedSlug(newMap.slug);
+      onMapsUpdated?.();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to load track map data');
+      setImportError(err instanceof Error ? err.message : 'Failed to load track map data');
     } finally {
       setIsBusy(false);
     }
@@ -1141,6 +1154,7 @@ export const TrackMapManagerModal: React.FC<TrackMapManagerModalProps> = ({
   };
 
   return (
+    <>
     <div style={overlayStyle} onClick={onClose}>
       <div style={modalStyle} onClick={(e) => e.stopPropagation()}>
         <div style={headerStyle}>
@@ -1161,92 +1175,6 @@ export const TrackMapManagerModal: React.FC<TrackMapManagerModalProps> = ({
           </div>
         )}
 
-        {pendingImport ? (
-          <form onSubmit={handleConfirmImport} style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12, overflowY: 'auto' }}>
-            <div style={{ fontWeight: 600, fontSize: 14, color: 'var(--text-strong)' }}>
-              Configure Track Map Import: {pendingImport.fileName}
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-                Map Name
-                <input
-                  type="text"
-                  value={pendingImport.name}
-                  onChange={(e) => setPendingImport({ ...pendingImport, name: e.target.value })}
-                  style={inputStyle}
-                  required
-                />
-              </label>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-                X Coordinate Column
-                <select
-                  value={pendingImport.xCol}
-                  onChange={(e) => setPendingImport({ ...pendingImport, xCol: e.target.value })}
-                  style={inputStyle}
-                >
-                  {pendingImport.columns.map((c) => (
-                    <option key={c} value={c}>{c}</option>
-                  ))}
-                </select>
-              </label>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-                Y Coordinate Column
-                <select
-                  value={pendingImport.yCol}
-                  onChange={(e) => setPendingImport({ ...pendingImport, yCol: e.target.value })}
-                  style={inputStyle}
-                >
-                  {pendingImport.columns.map((c) => (
-                    <option key={c} value={c}>{c}</option>
-                  ))}
-                </select>
-              </label>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-                Distance Column (optional)
-                <select
-                  value={pendingImport.distCol}
-                  onChange={(e) => setPendingImport({ ...pendingImport, distCol: e.target.value })}
-                  style={inputStyle}
-                >
-                  <option value="">None</option>
-                  {pendingImport.columns.map((c) => (
-                    <option key={c} value={c}>{c}</option>
-                  ))}
-                </select>
-              </label>
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
-              <span>Color</span>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                {LAP_COLORS.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => setPendingImport({ ...pendingImport, color: c })}
-                    style={{
-                      width: 22,
-                      height: 22,
-                      borderRadius: '50%',
-                      backgroundColor: c,
-                      border: pendingImport.color === c ? '2px solid #FFFFFF' : '1px solid var(--border-strong)',
-                      cursor: 'pointer',
-                    }}
-                  />
-                ))}
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 8 }}>
-              <button type="button" onClick={() => void handleCancelImport()} style={btnStyle} disabled={isBusy}>
-                Back
-              </button>
-              <button type="submit" style={primaryBtnStyle} disabled={isBusy}>
-                {isBusy ? 'Importing...' : 'Add to Draft'}
-              </button>
-            </div>
-          </form>
-        ) : (
           <div style={{ display: 'grid', gridTemplateColumns: '260px 1fr', flex: 1, minHeight: 360, overflow: 'hidden' }}>
             <div style={{ borderRight: '1px solid var(--border-subtle)', overflowY: 'auto', padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
               {draftMaps.length === 0 ? (
@@ -1360,7 +1288,6 @@ export const TrackMapManagerModal: React.FC<TrackMapManagerModalProps> = ({
               )}
             </div>
           </div>
-        )}
 
         {/* Footer */}
         <div
@@ -1398,6 +1325,126 @@ export const TrackMapManagerModal: React.FC<TrackMapManagerModalProps> = ({
         </div>
       </div>
     </div>
+
+    {pendingImport && (
+      <div style={{ ...overlayStyle, zIndex: 1100 }} onClick={() => void handleCancelImport()}>
+        <form
+          onSubmit={handleConfirmImport}
+          style={{ ...modalStyle, maxWidth: 520 }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div style={headerStyle}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, color: 'var(--text-strong)', minWidth: 0 }}>
+              <FileSpreadsheet size={16} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                Import Track Map: {pendingImport.fileName}
+              </span>
+            </div>
+            <button type="button" onClick={() => void handleCancelImport()} aria-label="Close" style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}>
+              <X size={18} />
+            </button>
+          </div>
+
+          {importError && (
+            <div style={{ padding: '8px 16px', backgroundColor: 'var(--danger-bg)', color: 'var(--danger)', fontSize: 12, borderBottom: '1px solid var(--border-subtle)' }}>
+              {importError}
+            </div>
+          )}
+
+          <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12, overflowY: 'auto' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+                Map Name
+                <input
+                  type="text"
+                  value={pendingImport.name}
+                  onChange={(e) => setPendingImport({ ...pendingImport, name: e.target.value })}
+                  style={inputStyle}
+                  required
+                />
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+                X Coordinate Column
+                <select
+                  value={pendingImport.xCol}
+                  onChange={(e) => setPendingImport({ ...pendingImport, xCol: e.target.value })}
+                  style={inputStyle}
+                >
+                  {pendingImport.columns.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+                Y Coordinate Column
+                <select
+                  value={pendingImport.yCol}
+                  onChange={(e) => setPendingImport({ ...pendingImport, yCol: e.target.value })}
+                  style={inputStyle}
+                >
+                  {pendingImport.columns.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+                Distance Column (optional)
+                <select
+                  value={pendingImport.distCol}
+                  onChange={(e) => setPendingImport({ ...pendingImport, distCol: e.target.value })}
+                  style={inputStyle}
+                >
+                  <option value="">None</option>
+                  {pendingImport.columns.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
+              <span>Color</span>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                {LAP_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    aria-label={`Color ${c}`}
+                    onClick={() => setPendingImport({ ...pendingImport, color: c })}
+                    style={{
+                      width: 22,
+                      height: 22,
+                      borderRadius: '50%',
+                      backgroundColor: c,
+                      border: pendingImport.color === c ? '2px solid #FFFFFF' : '1px solid var(--border-strong)',
+                      cursor: 'pointer',
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div
+            style={{
+              padding: '10px 16px',
+              borderTop: '1px solid var(--border-subtle)',
+              display: 'flex',
+              justifyContent: 'flex-end',
+              gap: 8,
+            }}
+          >
+            <button type="button" onClick={() => void handleCancelImport()} style={btnStyle} disabled={isBusy}>
+              Cancel
+            </button>
+            <button type="submit" style={primaryBtnStyle} disabled={isBusy}>
+              {isBusy ? 'Importing...' : 'Import'}
+            </button>
+          </div>
+        </form>
+      </div>
+    )}
+    </>
   );
 };
 

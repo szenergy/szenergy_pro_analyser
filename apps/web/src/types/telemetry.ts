@@ -79,6 +79,8 @@ export interface FileImportConfig {
   gap_time_threshold?: number | null;
   gap_dist_threshold?: number | null;
   group_overrides?: Record<string, GroupChannelOverride>;
+  lapless?: boolean;
+  column_names?: Record<string, string>;
 }
 
 export interface TrackMapDef {
@@ -111,6 +113,8 @@ export interface SessionSummary {
   channels: string[];
   skipped_channels: string[];
   available_columns: string[];
+  /** Columns as found in the file before renaming; used for the file signature */
+  source_columns: string[];
   lap_col: string;
   time_col: string | null;
   dist_col: string | null;
@@ -120,6 +124,8 @@ export interface SessionSummary {
   gap_time_threshold: number | null;
   gap_dist_threshold: number | null;
   group_overrides?: Record<string, GroupChannelOverride>;
+  lapless: boolean;
+  column_names: Record<string, string>;
 }
 
 export interface ParseSessionConfig {
@@ -132,6 +138,8 @@ export interface ParseSessionConfig {
   gap_time_threshold: number | null;
   gap_dist_threshold: number | null;
   group_overrides?: Record<string, GroupChannelOverride>;
+  lapless?: boolean;
+  column_names?: Record<string, string>;
 }
 
 export interface FilePreview {
@@ -141,6 +149,8 @@ export interface FilePreview {
   selectedSheet?: string;
   finiteCounts: number[];
   totalRows: number;
+  /** First row was data; columns are generated `Column N` placeholders the user may rename */
+  headerless?: boolean;
 }
 
 export interface SelectedLapInfo {

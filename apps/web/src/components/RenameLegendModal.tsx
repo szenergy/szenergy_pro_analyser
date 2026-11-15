@@ -142,7 +142,7 @@ export const RenameLegendModal: React.FC<RenameLegendModalProps> = ({
                     {selectedLaps.map((lap) => {
                       const key = getLapLegendKey(lap.sessionId, lap.lapNumber);
                       const session = sessionById.get(lap.sessionId);
-                      const defaultName = `${session?.name ?? lap.sessionId} Lap ${lap.lapNumber}`;
+                      const defaultName = `${session?.name ?? lap.sessionId} ${session?.lapless ? 'Data' : `Lap ${lap.lapNumber}`}`;
                       const value = lapDraft[key] ?? '';
 
                       return (

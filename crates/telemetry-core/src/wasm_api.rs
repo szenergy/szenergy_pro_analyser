@@ -269,6 +269,7 @@ impl TelemetryEngine {
             selected_sheet: session.summary.sheet_name.clone(),
             finite_counts,
             total_rows: session.raw_table.row_count,
+            headerless: session.raw_table.headerless,
         };
         to_js_json(&preview)
     }
@@ -381,6 +382,14 @@ impl TelemetryEngine {
             .map(|g| (g.id.clone(), g))
             .collect();
 
+        let stretch = self.store.stretch_extent(
+            req.selected_laps
+                .iter()
+                .map(|l| (l.session_id.as_str(), l.lap_number)),
+            &req.x_axis_slug,
+            &group_map,
+        );
+
         let curves_arr = Array::new();
         let mut x_global_min = f64::INFINITY;
         let mut x_global_max = f64::NEG_INFINITY;
@@ -391,11 +400,12 @@ impl TelemetryEngine {
             let mut ch_max = f64::NEG_INFINITY;
 
             for lap_info in &req.selected_laps {
-                let Some(raw_x) = self.store.get_lap_channel(
+                let Some(raw_x) = self.store.lap_x_values(
                     &lap_info.session_id,
                     lap_info.lap_number,
                     &req.x_axis_slug,
                     &group_map,
+                    stretch,
                 ) else {
                     continue;
                 };
@@ -541,6 +551,13 @@ fn resolve_cursor_query(store: &mut SessionStore, req: &CursorQueryRequest) -> C
     let mut snapped_x = req.target_x;
     let mut snapped_by_lap_on_ch: HashMap<(String, i32), (f64, f64)> = HashMap::new();
     let mut snapped_ch_on_lap: Option<(String, i32, HashMap<String, (f64, f64)>)> = None;
+    let stretch = store.stretch_extent(
+        req.selected_laps
+            .iter()
+            .map(|l| (l.session_id.as_str(), l.lap_number)),
+        &req.x_axis_slug,
+        &group_map,
+    );
 
     if let Some(hov) = &req.hovered {
         const MAX_SNAP_DIST_SQ: f64 = 25.0; // 5px radius
@@ -554,11 +571,12 @@ fn resolve_cursor_query(store: &mut SessionStore, req: &CursorQueryRequest) -> C
                 let mut best_overall: Option<(f64, f64)> = None;
                 let is_norm = hov.normalize_y.unwrap_or(false);
 
-                if let Some(raw_x) = store.get_lap_channel(
+                if let Some(raw_x) = store.lap_x_values(
                     &hlap.session_id,
                     hlap.lap_number,
                     &req.x_axis_slug,
                     &group_map,
+                    stretch,
                 ) {
                     for ch_slug in &req.channels {
                         let Some(raw_y) = store.get_lap_channel(
@@ -617,11 +635,12 @@ fn resolve_cursor_query(store: &mut SessionStore, req: &CursorQueryRequest) -> C
                 let mut best_overall: Option<(f64, f64)> = None;
 
                 for lap_info in &req.selected_laps {
-                    let Some(raw_x) = store.get_lap_channel(
+                    let Some(raw_x) = store.lap_x_values(
                         &lap_info.session_id,
                         lap_info.lap_number,
                         &req.x_axis_slug,
                         &group_map,
+                        stretch,
                     ) else {
                         continue;
                     };
@@ -700,11 +719,12 @@ fn resolve_cursor_query(store: &mut SessionStore, req: &CursorQueryRequest) -> C
                 }
             }
 
-            let Some(raw_x) = store.get_lap_channel(
+            let Some(raw_x) = store.lap_x_values(
                 &lap_info.session_id,
                 lap_info.lap_number,
                 &req.x_axis_slug,
                 &group_map,
+                stretch,
             ) else {
                 continue;
             };
@@ -758,11 +778,12 @@ fn resolve_cursor_query(store: &mut SessionStore, req: &CursorQueryRequest) -> C
                 }
             }
         } else if let (Some(x_arr), Some(dist_arr)) = (
-            store.get_lap_channel(
+            store.lap_x_values(
                 &lap_info.session_id,
                 lap_info.lap_number,
                 &req.x_axis_slug,
                 &group_map,
+                stretch,
             ),
             store.get_lap_channel(
                 &lap_info.session_id,
@@ -824,11 +845,15 @@ mod tests {
                     gap_time_threshold: None,
                     gap_dist_threshold: None,
                     group_overrides: HashMap::new(),
+                    lapless: false,
+                    source_columns: vec![],
+                    column_names: HashMap::new(),
                 },
                 raw_table: RawTable {
                     columns: vec![],
                     data: vec![],
                     row_count: 0,
+                    headerless: false,
                 },
                 source_bytes: None,
                 is_tabular: false,

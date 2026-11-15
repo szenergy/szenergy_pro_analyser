@@ -2,6 +2,10 @@
  * WebGL2 instanced anti-aliased curve + tracking-dot renderer for stacked telemetry plots.
  * Uses relative-to-origin Float32 coordinates (subtracting view center in Float64)
  * so deep zoom levels never suffer Float32 precision jitter.
+ *
+ * Each curve is rasterized as per-segment quads into an offscreen R8 coverage texture with
+ * MAX blending, then composited once in its color. Overlapping segments (dense min/max
+ * envelopes, joins) therefore never accumulate alpha, keeping lines crisp at any density.
  */
 
 export interface CurveRenderInput {
@@ -96,21 +100,43 @@ void main() {
 const LINE_FRAG_SRC = `#version 300 es
 precision highp float;
 
-uniform vec4 u_color;
 uniform float u_feather;
 
 in float v_edgeDist;
 in float v_halfWidth;
 
-out vec4 outColor;
+out vec4 outCoverage;
 
 void main() {
   float d = abs(v_edgeDist);
-  float alpha = u_feather > 0.01
+  float alpha = u_feather > 0.001
     ? 1.0 - smoothstep(v_halfWidth - u_feather * 0.5, v_halfWidth + u_feather * 0.5, d)
     : step(d, v_halfWidth);
   if (alpha <= 0.001) discard;
-  outColor = vec4(u_color.rgb, u_color.a * alpha);
+  outCoverage = vec4(alpha);
+}
+`;
+
+const COMPOSITE_VERT_SRC = `#version 300 es
+precision highp float;
+layout(location = 0) in vec2 a_corner;
+void main() {
+  gl_Position = vec4(a_corner, 0.0, 1.0);
+}
+`;
+
+const COMPOSITE_FRAG_SRC = `#version 300 es
+precision highp float;
+
+uniform sampler2D u_coverage;
+uniform vec4 u_color;
+
+out vec4 outColor;
+
+void main() {
+  float c = texelFetch(u_coverage, ivec2(gl_FragCoord.xy), 0).r;
+  if (c <= 0.001) discard;
+  outColor = vec4(u_color.rgb, u_color.a * c);
 }
 `;
 
@@ -188,6 +214,7 @@ function linkProgram(gl: WebGL2RenderingContext, vertSrc: string, fragSrc: strin
 export class WebGLCurveRenderer {
   private gl: WebGL2RenderingContext;
   private lineProgram: WebGLProgram;
+  private compositeProgram: WebGLProgram;
   private dotProgram: WebGLProgram;
   private lineVao: WebGLVertexArrayObject;
   private dotVao: WebGLVertexArrayObject;
@@ -196,13 +223,18 @@ export class WebGLCurveRenderer {
   private instanceVbo: WebGLBuffer;
   private instanceCapacityBytes = 0;
   private scratchBuf = new Float32Array(0);
+  private coverageTex: WebGLTexture;
+  private coverageFbo: WebGLFramebuffer;
+  private coverageW = 0;
+  private coverageH = 0;
 
   // Uniform locations
   private uScale: WebGLUniformLocation | null;
   private uViewportPx: WebGLUniformLocation | null;
   private uHalfWidth: WebGLUniformLocation | null;
   private uFeather: WebGLUniformLocation | null;
-  private uColor: WebGLUniformLocation | null;
+  private uCompositeColor: WebGLUniformLocation | null;
+  private uCompositeCoverage: WebGLUniformLocation | null;
 
   private uDotCenterPx: WebGLUniformLocation | null;
   private uDotRadiusPx: WebGLUniformLocation | null;
@@ -225,13 +257,15 @@ export class WebGLCurveRenderer {
     this.gl = gl;
 
     this.lineProgram = linkProgram(gl, LINE_VERT_SRC, LINE_FRAG_SRC);
+    this.compositeProgram = linkProgram(gl, COMPOSITE_VERT_SRC, COMPOSITE_FRAG_SRC);
     this.dotProgram = linkProgram(gl, DOT_VERT_SRC, DOT_FRAG_SRC);
 
     this.uScale = gl.getUniformLocation(this.lineProgram, 'u_scale');
     this.uViewportPx = gl.getUniformLocation(this.lineProgram, 'u_viewportPx');
     this.uHalfWidth = gl.getUniformLocation(this.lineProgram, 'u_halfWidth');
     this.uFeather = gl.getUniformLocation(this.lineProgram, 'u_feather');
-    this.uColor = gl.getUniformLocation(this.lineProgram, 'u_color');
+    this.uCompositeColor = gl.getUniformLocation(this.compositeProgram, 'u_color');
+    this.uCompositeCoverage = gl.getUniformLocation(this.compositeProgram, 'u_coverage');
 
     this.uDotCenterPx = gl.getUniformLocation(this.dotProgram, 'u_centerPx');
     this.uDotRadiusPx = gl.getUniformLocation(this.dotProgram, 'u_radiusPx');
@@ -292,8 +326,29 @@ export class WebGLCurveRenderer {
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
 
     gl.bindVertexArray(null);
+
+    this.coverageTex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, this.coverageTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.coverageFbo = gl.createFramebuffer()!;
+
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  }
+
+  private ensureCoverageTarget(w: number, h: number) {
+    if (this.coverageW === w && this.coverageH === h) return;
+    const gl = this.gl;
+    gl.bindTexture(gl.TEXTURE_2D, this.coverageTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, w, h, 0, gl.RED, gl.UNSIGNED_BYTE, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.coverageFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.coverageTex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this.coverageW = w;
+    this.coverageH = h;
   }
 
   public beginFrame(widthCss: number, heightCss: number, dpr: number, clearColor: [number, number, number, number]) {
@@ -304,6 +359,7 @@ export class WebGLCurveRenderer {
       gl.canvas.width = w;
       gl.canvas.height = h;
     }
+    this.ensureCoverageTarget(w, h);
     gl.disable(gl.SCISSOR_TEST);
     gl.viewport(0, 0, w, h);
     gl.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
@@ -340,13 +396,18 @@ export class WebGLCurveRenderer {
     const yOrigin = (rect.yMin + rect.yMax) * 0.5;
     const scaleX = 2.0 / spanX;
     const scaleY = 2.0 / spanY;
-    const feather = antialias ? 1.15 : 0.0;
+    // One device pixel of edge feathering keeps lines crisp on HiDPI and standard displays
+    const feather = antialias ? 1.0 / dpr : 0.0;
 
     gl.useProgram(this.lineProgram);
-    gl.bindVertexArray(this.lineVao);
     gl.uniform2f(this.uScale, scaleX, scaleY);
     gl.uniform2f(this.uViewportPx, rect.width, rect.height);
     gl.uniform1f(this.uFeather, feather);
+
+    gl.useProgram(this.compositeProgram);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.coverageTex);
+    gl.uniform1i(this.uCompositeCoverage, 0);
 
     for (const curve of curves) {
       const n = Math.min(curve.x.length, curve.y.length);
@@ -373,9 +434,25 @@ export class WebGLCurveRenderer {
       }
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, buf.subarray(0, neededFloats));
 
+      // Pass 1: coverage (scissored clear + MAX blend so overlapping quads never accumulate)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.coverageFbo);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.blendEquation(gl.MAX);
+      gl.blendFunc(gl.ONE, gl.ONE);
+      gl.useProgram(this.lineProgram);
+      gl.bindVertexArray(this.lineVao);
       gl.uniform1f(this.uHalfWidth, curve.lineWidth * 0.5);
-      gl.uniform4f(this.uColor, curve.color[0], curve.color[1], curve.color[2], curve.color[3]);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, n - 1);
+
+      // Pass 2: composite coverage in the curve color onto the canvas
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.blendEquation(gl.FUNC_ADD);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.useProgram(this.compositeProgram);
+      gl.bindVertexArray(this.dotVao);
+      gl.uniform4f(this.uCompositeColor, curve.color[0], curve.color[1], curve.color[2], curve.color[3]);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
 
     if (dots.length > 0) {
@@ -405,7 +482,10 @@ export class WebGLCurveRenderer {
     gl.deleteBuffer(this.instanceVbo);
     gl.deleteVertexArray(this.lineVao);
     gl.deleteVertexArray(this.dotVao);
+    gl.deleteFramebuffer(this.coverageFbo);
+    gl.deleteTexture(this.coverageTex);
     gl.deleteProgram(this.lineProgram);
+    gl.deleteProgram(this.compositeProgram);
     gl.deleteProgram(this.dotProgram);
   }
 }

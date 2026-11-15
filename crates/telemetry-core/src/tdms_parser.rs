@@ -749,6 +749,7 @@ pub fn parse_tdms(bytes: &[u8]) -> Result<RawTable, String> {
         columns: state.resolve_columns(),
         data: channel_data,
         row_count: max_len,
+        headerless: false,
     })
 }
 
@@ -966,6 +967,7 @@ pub fn preview_tdms(bytes: &[u8], max_rows: usize) -> Result<FilePreview, String
         selected_sheet: None,
         finite_counts: channel_sample_counts,
         total_rows,
+        headerless: false,
     })
 }
 

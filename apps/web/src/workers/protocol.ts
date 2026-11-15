@@ -11,6 +11,8 @@ export interface PlotCurveData {
   color: string;
   x: Float64Array;
   y: Float64Array;
+  /** Render alpha; lapless overlays in By-Lap mode are drawn semi-transparent */
+  opacity?: number;
 }
 
 export interface PlotDataResponse {

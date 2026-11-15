@@ -46,6 +46,8 @@ interface WizardJob {
   initialGapDist: number | null;
   initialGroupOverrides?: Record<string, GroupChannelOverride>;
   initialRemember: boolean;
+  initialLapless?: boolean;
+  initialColumnNames?: Record<string, string>;
   fileEntry?: {
     size: number;
     lastModified: number;
@@ -287,6 +289,8 @@ export const App: React.FC = () => {
             gap_time_threshold: remembered.gap_time_threshold ?? DEFAULT_GAP_TIME_THRESHOLD,
             gap_dist_threshold: remembered.gap_dist_threshold ?? DEFAULT_GAP_DIST_THRESHOLD,
             group_overrides: remembered.group_overrides,
+            lapless: remembered.lapless,
+            column_names: remembered.column_names,
           });
           loadedFilesRef.current.set(sessionId, {
             name: file.name,
@@ -331,6 +335,8 @@ export const App: React.FC = () => {
           initialGapDist: remembered?.gap_dist_threshold ?? null,
           initialGroupOverrides: remembered?.group_overrides,
           initialRemember: true,
+          initialLapless: remembered?.lapless,
+          initialColumnNames: remembered?.column_names,
           fileEntry: {
             size: file.size,
             lastModified: file.lastModified,
@@ -506,11 +512,13 @@ export const App: React.FC = () => {
           gap_time_threshold: result.gapTimeThreshold,
           gap_dist_threshold: result.gapDistThreshold,
           group_overrides: result.groupOverrides,
+          lapless: result.lapless,
+          column_names: result.columnNames,
         });
 
         const finalSig = await computeFileSignature(
           job.fileName,
-          summary.available_columns,
+          summary.source_columns,
           summary.sheet_name,
         );
         if (result.rememberForFile) {
@@ -522,6 +530,8 @@ export const App: React.FC = () => {
             gap_time_threshold: result.gapTimeThreshold,
             gap_dist_threshold: result.gapDistThreshold,
             group_overrides: result.groupOverrides,
+            lapless: result.lapless,
+            column_names: result.columnNames,
           });
         } else {
           await stateManager.removeFileImportConfig(finalSig);
@@ -574,11 +584,13 @@ export const App: React.FC = () => {
           gap_time_threshold: result.gapTimeThreshold,
           gap_dist_threshold: result.gapDistThreshold,
           group_overrides: result.groupOverrides,
+          lapless: result.lapless,
+          column_names: result.columnNames,
         });
 
         const finalSig = await computeFileSignature(
           job.fileName,
-          summary.available_columns,
+          summary.source_columns,
           summary.sheet_name,
         );
         if (result.rememberForFile) {
@@ -590,6 +602,8 @@ export const App: React.FC = () => {
             gap_time_threshold: result.gapTimeThreshold,
             gap_dist_threshold: result.gapDistThreshold,
             group_overrides: result.groupOverrides,
+            lapless: result.lapless,
+            column_names: result.columnNames,
           });
         } else {
           await stateManager.removeFileImportConfig(finalSig);
@@ -650,6 +664,8 @@ export const App: React.FC = () => {
         initialGapDist: session.gap_dist_threshold,
         initialGroupOverrides: session.group_overrides,
         initialRemember: remembered,
+        initialLapless: session.lapless,
+        initialColumnNames: session.column_names,
       });
     } catch (err) {
       showToast(
@@ -706,6 +722,8 @@ export const App: React.FC = () => {
         dist_col: session.dist_col,
         gap_time_threshold: session.gap_time_threshold,
         gap_dist_threshold: session.gap_dist_threshold,
+        lapless: session.lapless,
+        column_names: session.column_names,
       };
 
       if (stateManager.isFileImportValidForColumns(cfg, preview.columns)) {
@@ -719,6 +737,8 @@ export const App: React.FC = () => {
           gap_time_threshold: session.gap_time_threshold ?? DEFAULT_GAP_TIME_THRESHOLD,
           gap_dist_threshold: session.gap_dist_threshold ?? DEFAULT_GAP_DIST_THRESHOLD,
           group_overrides: session.group_overrides,
+          lapless: session.lapless,
+          column_names: session.column_names,
         });
         loadedFilesRef.current.set(sessionId, {
           name: freshFile.name,
@@ -764,6 +784,8 @@ export const App: React.FC = () => {
           initialGapDist: session.gap_dist_threshold,
           initialGroupOverrides: session.group_overrides,
           initialRemember: true,
+          initialLapless: session.lapless,
+          initialColumnNames: session.column_names,
           fileEntry: {
             size: freshFile.size,
             lastModified: freshFile.lastModified,
@@ -1305,6 +1327,8 @@ export const App: React.FC = () => {
           initialGapDist={wizardJob.initialGapDist}
           initialGroupOverrides={wizardJob.initialGroupOverrides}
           initialRemember={wizardJob.initialRemember}
+          initialLapless={wizardJob.initialLapless}
+          initialColumnNames={wizardJob.initialColumnNames}
           onSubmit={(res) => void handleWizardSubmit(res)}
           onCancel={() => void handleWizardCancel()}
         />
