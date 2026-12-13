@@ -76,8 +76,6 @@ export type WorkerRequest =
       distCol: string | null;
     }
   | { id: number; type: 'discardMapToken'; mapToken: string }
-  | { id: number; type: 'convertSessionToXlsx'; sessionId: string }
-  | { id: number; type: 'convertTdmsToXlsx'; buffer: ArrayBuffer }
   | {
       id: number;
       type: 'getPlotData';

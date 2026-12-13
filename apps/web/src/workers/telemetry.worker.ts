@@ -101,16 +101,6 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         respondOk(req.id, null);
         return;
       }
-      case 'convertSessionToXlsx': {
-        const bytes = eng.convert_session_to_xlsx(req.sessionId);
-        respondOk(req.id, bytes, [bytes.buffer]);
-        return;
-      }
-      case 'convertTdmsToXlsx': {
-        const bytes = eng.convert_tdms_to_xlsx(new Uint8Array(req.buffer));
-        respondOk(req.id, bytes, [bytes.buffer]);
-        return;
-      }
       case 'getPlotData': {
         const res = eng.get_plot_data({
           xAxisSlug: req.xAxisSlug,

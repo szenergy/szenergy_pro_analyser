@@ -19,7 +19,6 @@ import {
   ThemeMode,
 } from '@/types/telemetry';
 import { telemetryClient } from '@/workers/telemetryClient';
-import { ConvertModal } from '@/components/ConvertModal';
 import { GraphView } from '@/components/GraphView';
 import { ImportWizardModal, ImportWizardSubmitResult } from '@/components/ImportWizardModal';
 import {
@@ -110,7 +109,6 @@ export const App: React.FC = () => {
   }>({ open: false, focusGroupId: null, draftChannels: null });
   const [rememberedImportsOpen, setRememberedImportsOpen] = useState(false);
   const [mapsOpen, setMapsOpen] = useState(false);
-  const [convertOpen, setConvertOpen] = useState(false);
   const [renameLegendOpen, setRenameLegendOpen] = useState(false);
   const [welcomeOpen, setWelcomeOpen] = useState(true);
 
@@ -1169,7 +1167,6 @@ export const App: React.FC = () => {
           onQuickAddToGroup={(gid, chs) => void handleQuickAddToGroup(gid, chs)}
           onDeleteChannelGroup={(gid) => void handleDeleteChannelGroup(gid)}
           onOpenManageMaps={() => setMapsOpen(true)}
-          onOpenConvert={() => setConvertOpen(true)}
           onSetThemeMode={(mode) => void handleSetThemeMode(mode)}
           onUpdateGraphSettings={(partial) => void handleUpdateGraphSettings(partial)}
           onChangeGroupingMode={(mode) => void handleChangeGroupingMode(mode)}
@@ -1354,12 +1351,6 @@ export const App: React.FC = () => {
         isOpen={mapsOpen}
         onClose={() => setMapsOpen(false)}
         onMapsUpdated={() => setMapRefreshVersion((v) => v + 1)}
-      />
-
-      <ConvertModal
-        isOpen={convertOpen}
-        sessions={sessions}
-        onClose={() => setConvertOpen(false)}
       />
 
       <RenameLegendModal

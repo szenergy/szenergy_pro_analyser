@@ -8,7 +8,6 @@ use crate::excel_parser;
 use crate::map_parser;
 use crate::session::{downsample_curve, nearest_sample, nearest_sample_2d, SessionStore};
 use crate::tdms_parser;
-use crate::xlsx_writer;
 use crate::types::{ChannelGroupDef, FilePreview, ParseSessionConfig, RawTable};
 
 #[derive(Debug, Deserialize)]
@@ -373,22 +372,6 @@ impl TelemetryEngine {
 
     pub fn discard_map_token(&mut self, map_token: &str) {
         self.pending_maps.remove(map_token);
-    }
-
-    /// Converts a loaded session's source table (as read from the file) to XLSX bytes.
-    pub fn convert_session_to_xlsx(&self, session_id: &str) -> Result<Vec<u8>, JsValue> {
-        let session = self
-            .store
-            .sessions
-            .get(session_id)
-            .ok_or_else(|| to_js_err(format!("Session '{session_id}' not found")))?;
-        xlsx_writer::raw_table_to_xlsx(&session.raw_table).map_err(to_js_err)
-    }
-
-    /// Parses TDMS bytes and converts them to XLSX bytes without creating a session.
-    pub fn convert_tdms_to_xlsx(&self, bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
-        let raw = tdms_parser::parse_tdms(bytes).map_err(to_js_err)?;
-        xlsx_writer::raw_table_to_xlsx(&raw).map_err(to_js_err)
     }
 
     pub fn get_plot_data(&mut self, req_val: JsValue) -> Result<JsValue, JsValue> {

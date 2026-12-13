@@ -153,19 +153,6 @@ export class TelemetryWorkerClient {
     return this.request({ type: 'discardMapToken', mapToken });
   }
 
-  /** XLSX bytes of a loaded session's source table. */
-  public async convertSessionToXlsx(sessionId: string): Promise<Uint8Array> {
-    await this.init();
-    return this.request({ type: 'convertSessionToXlsx', sessionId });
-  }
-
-  /** XLSX bytes of a TDMS file, without loading it as a session. */
-  public async convertTdmsToXlsx(file: File): Promise<Uint8Array> {
-    await this.init();
-    const buffer = await file.arrayBuffer();
-    return this.request({ type: 'convertTdmsToXlsx', buffer }, [buffer]);
-  }
-
   public async getPlotData(params: {
     xAxisSlug: string;
     channels: string[];
